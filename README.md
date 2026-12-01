@@ -12,6 +12,8 @@ The app establishes a local-only WebRTC data channel. It has no signaling server
 
 Manual copy/paste remains available as a fallback. Both devices must be on the same non-guest local network and must keep the page open.
 
+Once connected, use **Send clipboard** to send the current text clipboard directly to the paired device. Received text is kept only in the open page until it is cleared or reset. Text is limited to 256 KiB.
+
 ## Development
 
 ```sh

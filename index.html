@@ -79,6 +79,23 @@
         </article>
       </section>
 
+      <section id="clipboard-panel" class="clipboard" aria-labelledby="clipboard-heading" hidden>
+        <div class="clipboard-heading">
+          <div>
+            <h2 id="clipboard-heading">Clipboard</h2>
+            <p id="clipboard-status" aria-live="polite">Ready to send text directly to the paired device.</p>
+          </div>
+          <button id="send-clipboard" type="button" disabled>Send clipboard</button>
+        </div>
+
+        <label for="received-text">Received text</label>
+        <textarea id="received-text" rows="7" readonly placeholder="Received clipboard text appears here."></textarea>
+        <div class="clipboard-actions">
+          <button id="copy-received" class="secondary" type="button" disabled>Copy received text</button>
+          <button id="clear-received" class="text-button" type="button" disabled>Clear</button>
+        </div>
+      </section>
+
       <section class="activity" aria-labelledby="activity-heading">
         <div class="activity-heading">
           <h2 id="activity-heading">Connection log</h2>

@@ -149,7 +149,8 @@ h2 {
 }
 
 .step-card,
-.activity {
+.activity,
+.clipboard {
   border: 1px solid #d7dce1;
   border-radius: 0.4rem;
   padding: 1.15rem;
@@ -240,6 +241,36 @@ label {
 
 .activity {
   margin-top: 1rem;
+}
+
+.clipboard {
+  margin-top: 1rem;
+}
+
+.clipboard-heading {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.85rem;
+}
+
+.clipboard-heading h2 {
+  margin-bottom: 0.2rem;
+}
+
+.clipboard-heading p {
+  margin: 0;
+  color: #52606d;
+  font-size: 0.9rem;
+  line-height: 1.4;
+}
+
+.clipboard-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  margin-top: 0.65rem;
 }
 
 .activity-heading {
@@ -333,6 +364,11 @@ footer {
 
   .steps {
     grid-template-columns: 1fr;
+  }
+
+  .clipboard-heading {
+    align-items: stretch;
+    flex-direction: column;
   }
 }
 

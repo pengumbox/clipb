@@ -10,6 +10,27 @@ interface SignalPayload {
   sdp: string
 }
 
+interface ControlMessage {
+  version: 1
+  type: 'hello' | 'clipboard-start' | 'clipboard-end'
+  id?: string
+  bytes?: number
+  chunks?: number
+}
+
+interface IncomingClipboard {
+  id: string
+  bytes: number
+  chunks: number
+  parts: Uint8Array[]
+  receivedBytes: number
+}
+
+const MAX_CLIPBOARD_BYTES = 256 * 1024
+const CHUNK_SIZE = 16 * 1024
+const HIGH_WATER_MARK = 128 * 1024
+const LOW_WATER_MARK = 64 * 1024
+
 const elements = {
   statusDot: requiredElement<HTMLSpanElement>('status-dot'),
   statusText: requiredElement<HTMLSpanElement>('status-text'),
@@ -28,6 +49,12 @@ const elements = {
   copyAnswer: requiredElement<HTMLButtonElement>('copy-answer'),
   answerQrPanel: requiredElement<HTMLDivElement>('answer-qr-panel'),
   answerQr: requiredElement<HTMLCanvasElement>('answer-qr'),
+  clipboardPanel: requiredElement<HTMLElement>('clipboard-panel'),
+  clipboardStatus: requiredElement<HTMLParagraphElement>('clipboard-status'),
+  sendClipboard: requiredElement<HTMLButtonElement>('send-clipboard'),
+  receivedText: requiredElement<HTMLTextAreaElement>('received-text'),
+  copyReceived: requiredElement<HTMLButtonElement>('copy-received'),
+  clearReceived: requiredElement<HTMLButtonElement>('clear-received'),
   scanDialog: requiredElement<HTMLDialogElement>('scan-dialog'),
   closeScanner: requiredElement<HTMLButtonElement>('close-scanner'),
   scanHelp: requiredElement<HTMLParagraphElement>('scan-help'),
@@ -42,6 +69,8 @@ let pairingRole: 'initiator' | 'responder' | undefined
 const qrReader = new BrowserQRCodeReader()
 let scannerControls: IScannerControls | undefined
 let activeScan: ScanTarget | undefined
+let incomingClipboard: IncomingClipboard | undefined
+let isSendingClipboard = false
 
 elements.createOffer.addEventListener('click', () => void createOffer())
 elements.createAnswer.addEventListener('click', () => void createAnswer())
@@ -53,6 +82,9 @@ elements.scanOffer.addEventListener('click', () => void startScanner('offer'))
 elements.scanAnswer.addEventListener('click', () => void startScanner('answer'))
 elements.closeScanner.addEventListener('click', () => elements.scanDialog.close())
 elements.scanDialog.addEventListener('close', stopScanner)
+elements.sendClipboard.addEventListener('click', () => void sendClipboard())
+elements.copyReceived.addEventListener('click', () => void copyReceivedText())
+elements.clearReceived.addEventListener('click', clearReceivedClipboard)
 elements.reset.addEventListener('click', reset)
 
 function requiredElement<T extends HTMLElement>(id: string): T {
@@ -156,24 +188,271 @@ async function applyAnswer(): Promise<void> {
 }
 
 function attachDataChannel(channel: RTCDataChannel): void {
+  channel.binaryType = 'arraybuffer'
+  channel.bufferedAmountLowThreshold = LOW_WATER_MARK
   channel.addEventListener('open', () => {
+    if (dataChannel !== channel) {
+      return
+    }
     setStatus('connected', 'Connected directly')
     addLog('Data channel opened.')
-    channel.send('hello from clipb')
+    setClipboardAvailable(true)
+    sendControlMessage(channel, { version: 1, type: 'hello' })
   })
   channel.addEventListener('message', (event) => {
-    addLog(`Received: ${String(event.data)}`)
+    if (dataChannel === channel) {
+      void handleDataMessage(event.data)
+    }
   })
   channel.addEventListener('close', () => {
-    if (peerConnection?.connectionState !== 'closed') {
+    if (dataChannel === channel && peerConnection?.connectionState !== 'closed') {
+      setClipboardAvailable(false)
       setStatus('waiting', 'Data channel closed')
       addLog('Data channel closed.')
     }
   })
   channel.addEventListener('error', () => {
-    setStatus('error', 'Data channel error')
-    addLog('The data channel reported an error.')
+    if (dataChannel === channel) {
+      setClipboardAvailable(false)
+      setStatus('error', 'Data channel error')
+      addLog('The data channel reported an error.')
+    }
   })
+}
+
+async function sendClipboard(): Promise<void> {
+  const channel = dataChannel
+  if (!channel || channel.readyState !== 'open' || isSendingClipboard) {
+    return
+  }
+
+  try {
+    const text = await navigator.clipboard.readText()
+    const bytes = new TextEncoder().encode(text)
+    if (bytes.byteLength > MAX_CLIPBOARD_BYTES) {
+      throw new Error(`Clipboard text is larger than the ${formatBytes(MAX_CLIPBOARD_BYTES)} limit.`)
+    }
+
+    isSendingClipboard = true
+    elements.sendClipboard.disabled = true
+    elements.clipboardStatus.textContent = `Sending ${formatBytes(bytes.byteLength)}…`
+
+    const id = createMessageId()
+    const chunks = Math.ceil(bytes.byteLength / CHUNK_SIZE)
+    sendControlMessage(channel, { version: 1, type: 'clipboard-start', id, bytes: bytes.byteLength, chunks })
+
+    for (let offset = 0; offset < bytes.byteLength; offset += CHUNK_SIZE) {
+      await waitForChannelSpace(channel)
+      channel.send(bytes.slice(offset, offset + CHUNK_SIZE))
+    }
+
+    await waitForChannelSpace(channel)
+    sendControlMessage(channel, { version: 1, type: 'clipboard-end', id })
+    elements.clipboardStatus.textContent = `Sent ${formatBytes(bytes.byteLength)} directly.`
+    addLog(`Sent clipboard text (${formatBytes(bytes.byteLength)}).`)
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'Unknown error.'
+    elements.clipboardStatus.textContent = `Could not send clipboard: ${detail}`
+    addLog(`Could not send clipboard. ${detail}`)
+  } finally {
+    isSendingClipboard = false
+    if (dataChannel?.readyState === 'open') {
+      elements.sendClipboard.disabled = false
+    }
+  }
+}
+
+async function handleDataMessage(data: unknown): Promise<void> {
+  if (typeof data === 'string') {
+    handleControlMessage(data)
+    return
+  }
+  if (data instanceof ArrayBuffer) {
+    acceptClipboardChunk(new Uint8Array(data))
+    return
+  }
+  if (data instanceof Blob) {
+    acceptClipboardChunk(new Uint8Array(await data.arrayBuffer()))
+  }
+}
+
+function handleControlMessage(value: string): void {
+  let message: unknown
+  try {
+    message = JSON.parse(value)
+  } catch {
+    addLog('Ignored an unrecognised data-channel message.')
+    return
+  }
+
+  if (!isControlMessage(message)) {
+    addLog('Ignored an invalid data-channel control message.')
+    return
+  }
+  if (message.type === 'hello') {
+    addLog('Paired device is ready.')
+  } else if (message.type === 'clipboard-start') {
+    startIncomingClipboard(message)
+  } else {
+    finishIncomingClipboard(message)
+  }
+}
+
+function startIncomingClipboard(message: ControlMessage): void {
+  if (!isClipboardStart(message)) {
+    addLog('Ignored an invalid clipboard transfer.')
+    return
+  }
+  if (incomingClipboard) {
+    addLog('Discarded an incomplete clipboard transfer.')
+  }
+  incomingClipboard = {
+    id: message.id,
+    bytes: message.bytes,
+    chunks: message.chunks,
+    parts: [],
+    receivedBytes: 0,
+  }
+  elements.clipboardStatus.textContent = `Receiving ${formatBytes(message.bytes)}…`
+}
+
+function acceptClipboardChunk(chunk: Uint8Array): void {
+  if (!incomingClipboard || chunk.byteLength > CHUNK_SIZE || incomingClipboard.parts.length >= incomingClipboard.chunks) {
+    addLog('Ignored an unexpected clipboard chunk.')
+    return
+  }
+  if (incomingClipboard.receivedBytes + chunk.byteLength > incomingClipboard.bytes) {
+    incomingClipboard = undefined
+    elements.clipboardStatus.textContent = 'Discarded an invalid clipboard transfer.'
+    addLog('Discarded a clipboard transfer that exceeded its declared size.')
+    return
+  }
+  incomingClipboard.parts.push(chunk)
+  incomingClipboard.receivedBytes += chunk.byteLength
+}
+
+function finishIncomingClipboard(message: ControlMessage): void {
+  if (!isClipboardEnd(message) || !incomingClipboard || incomingClipboard.id !== message.id) {
+    addLog('Ignored an unexpected clipboard transfer end.')
+    return
+  }
+
+  const transfer = incomingClipboard
+  incomingClipboard = undefined
+  if (transfer.parts.length !== transfer.chunks || transfer.receivedBytes !== transfer.bytes) {
+    elements.clipboardStatus.textContent = 'Clipboard transfer was incomplete.'
+    addLog('Clipboard transfer was incomplete.')
+    return
+  }
+
+  const combined = new Uint8Array(transfer.bytes)
+  let offset = 0
+  for (const part of transfer.parts) {
+    combined.set(part, offset)
+    offset += part.byteLength
+  }
+  elements.receivedText.value = new TextDecoder().decode(combined)
+  elements.copyReceived.disabled = false
+  elements.clearReceived.disabled = false
+  elements.clipboardStatus.textContent = `Received ${formatBytes(transfer.bytes)} directly.`
+  addLog(`Received clipboard text (${formatBytes(transfer.bytes)}).`)
+}
+
+function sendControlMessage(channel: RTCDataChannel, message: ControlMessage): void {
+  channel.send(JSON.stringify(message))
+}
+
+function isControlMessage(value: unknown): value is ControlMessage {
+  if (typeof value !== 'object' || value === null) {
+    return false
+  }
+  const message = value as Record<string, unknown>
+  return message.version === 1
+    && (message.type === 'hello' || message.type === 'clipboard-start' || message.type === 'clipboard-end')
+}
+
+function isClipboardStart(message: ControlMessage): message is ControlMessage & Required<Pick<ControlMessage, 'id' | 'bytes' | 'chunks'>> {
+  return typeof message.id === 'string'
+    && message.id.length > 0
+    && message.id.length <= 100
+    && typeof message.bytes === 'number'
+    && Number.isInteger(message.bytes)
+    && message.bytes >= 0
+    && message.bytes <= MAX_CLIPBOARD_BYTES
+    && typeof message.chunks === 'number'
+    && Number.isInteger(message.chunks)
+    && message.chunks >= 0
+    && message.chunks === Math.ceil(message.bytes / CHUNK_SIZE)
+}
+
+function isClipboardEnd(message: ControlMessage): message is ControlMessage & Required<Pick<ControlMessage, 'id'>> {
+  return typeof message.id === 'string' && message.id.length > 0 && message.id.length <= 100
+}
+
+async function waitForChannelSpace(channel: RTCDataChannel): Promise<void> {
+  if (channel.readyState !== 'open') {
+    throw new Error('The direct connection closed before sending finished.')
+  }
+  if (channel.bufferedAmount <= HIGH_WATER_MARK) {
+    return
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    const cleanup = (done: () => void) => {
+      channel.removeEventListener('bufferedamountlow', onLow)
+      channel.removeEventListener('close', onClose)
+      done()
+    }
+    const onLow = () => cleanup(resolve)
+    const onClose = () => cleanup(() => reject(new Error('The direct connection closed before sending finished.')))
+    channel.addEventListener('bufferedamountlow', onLow, { once: true })
+    channel.addEventListener('close', onClose, { once: true })
+  })
+}
+
+async function copyReceivedText(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(elements.receivedText.value)
+    elements.clipboardStatus.textContent = 'Received text copied to your clipboard.'
+    addLog('Copied received text to the clipboard.')
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'Unknown error.'
+    elements.clipboardStatus.textContent = `Could not copy received text: ${detail}`
+  }
+}
+
+function clearReceivedClipboard(): void {
+  elements.receivedText.value = ''
+  elements.copyReceived.disabled = true
+  elements.clearReceived.disabled = true
+  if (dataChannel?.readyState === 'open') {
+    elements.clipboardStatus.textContent = 'Ready to send text directly to the paired device.'
+  }
+}
+
+function setClipboardAvailable(connected: boolean): void {
+  elements.clipboardPanel.hidden = !connected
+  elements.sendClipboard.disabled = !connected || isSendingClipboard
+  if (!connected) {
+    incomingClipboard = undefined
+  } else if (!elements.receivedText.value) {
+    elements.clipboardStatus.textContent = 'Ready to send text directly to the paired device.'
+  }
+}
+
+function createMessageId(): string {
+  if (typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} B`
+  }
+  return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KiB`
 }
 
 async function waitForIceGathering(connection: RTCPeerConnection): Promise<void> {
@@ -386,6 +665,8 @@ function clearResponderOutput(): void {
 }
 
 function closeConnection(): void {
+  setClipboardAvailable(false)
+  clearReceivedClipboard()
   dataChannel?.close()
   peerConnection?.close()
   dataChannel = undefined
@@ -417,6 +698,7 @@ function reset(): void {
   elements.copyOffer.disabled = true
   elements.copyAnswer.disabled = true
   elements.applyAnswer.disabled = true
+  clearReceivedClipboard()
   hideQrPanel(elements.offerQrPanel)
   hideQrPanel(elements.answerQrPanel)
   setStatus('idle', 'Ready to pair')
