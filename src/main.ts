@@ -4,6 +4,7 @@ import QRCode from 'qrcode'
 
 type SignalKind = 'offer' | 'answer'
 type ScanTarget = SignalKind
+type ConnectionProblem = 'failed' | 'interrupted'
 
 interface SignalPayload {
   type: SignalKind
@@ -34,6 +35,10 @@ const LOW_WATER_MARK = 64 * 1024
 const elements = {
   statusDot: requiredElement<HTMLSpanElement>('status-dot'),
   statusText: requiredElement<HTMLSpanElement>('status-text'),
+  connectionHelp: requiredElement<HTMLElement>('connection-help'),
+  connectionHelpHeading: requiredElement<HTMLHeadingElement>('connection-help-heading'),
+  connectionHelpMessage: requiredElement<HTMLParagraphElement>('connection-help-message'),
+  retryConnection: requiredElement<HTMLButtonElement>('retry-connection'),
   createOffer: requiredElement<HTMLButtonElement>('create-offer'),
   offerOutput: requiredElement<HTMLTextAreaElement>('offer-output'),
   copyOffer: requiredElement<HTMLButtonElement>('copy-offer'),
@@ -71,6 +76,7 @@ let scannerControls: IScannerControls | undefined
 let activeScan: ScanTarget | undefined
 let incomingClipboard: IncomingClipboard | undefined
 let isSendingClipboard = false
+let connectionProblem: ConnectionProblem | undefined
 
 elements.createOffer.addEventListener('click', () => void createOffer())
 elements.createAnswer.addEventListener('click', () => void createAnswer())
@@ -85,6 +91,7 @@ elements.scanDialog.addEventListener('close', stopScanner)
 elements.sendClipboard.addEventListener('click', () => void sendClipboard())
 elements.copyReceived.addEventListener('click', () => void copyReceivedText())
 elements.clearReceived.addEventListener('click', clearReceivedClipboard)
+elements.retryConnection.addEventListener('click', restartPairing)
 elements.reset.addEventListener('click', reset)
 
 function requiredElement<T extends HTMLElement>(id: string): T {
@@ -97,29 +104,44 @@ function requiredElement<T extends HTMLElement>(id: string): T {
 
 function createPeerConnection(role: 'initiator' | 'responder'): RTCPeerConnection {
   closeConnection()
+  clearConnectionHelp()
   pairingRole = role
 
   const connection = new RTCPeerConnection({ iceServers: [] })
   connection.addEventListener('connectionstatechange', () => {
+    if (peerConnection !== connection) {
+      return
+    }
     const state = connection.connectionState
     if (state === 'connected') {
+      clearConnectionHelp()
       setStatus('connected', 'Connected directly')
       addLog('The direct data channel is ready.')
       return
     }
     if (state === 'failed') {
-      setStatus('error', 'Connection failed')
-      addLog('Connection failed. Check that both devices share the same local network.')
+      setClipboardAvailable(false)
+      reportConnectionProblem('failed')
       return
     }
     if (state === 'disconnected') {
-      setStatus('waiting', 'Connection interrupted')
-      addLog('Connection was interrupted.')
+      setClipboardAvailable(false)
+      reportConnectionProblem('interrupted')
+      return
+    }
+    if (state === 'connecting') {
+      setStatus('waiting', 'Connecting directly…')
     }
   })
   connection.addEventListener('iceconnectionstatechange', () => {
+    if (peerConnection !== connection) {
+      return
+    }
     if (connection.iceConnectionState === 'checking') {
       setStatus('waiting', 'Finding a direct route…')
+    } else if (connection.iceConnectionState === 'failed') {
+      setClipboardAvailable(false)
+      reportConnectionProblem('failed')
     }
   })
   connection.addEventListener('datachannel', (event) => {
@@ -207,15 +229,13 @@ function attachDataChannel(channel: RTCDataChannel): void {
   channel.addEventListener('close', () => {
     if (dataChannel === channel && peerConnection?.connectionState !== 'closed') {
       setClipboardAvailable(false)
-      setStatus('waiting', 'Data channel closed')
-      addLog('Data channel closed.')
+      reportConnectionProblem('interrupted')
     }
   })
   channel.addEventListener('error', () => {
     if (dataChannel === channel) {
       setClipboardAvailable(false)
-      setStatus('error', 'Data channel error')
-      addLog('The data channel reported an error.')
+      reportConnectionProblem('interrupted')
     }
   })
 }
@@ -685,6 +705,37 @@ function hideQrPanel(panel: HTMLDivElement): void {
   panel.hidden = true
 }
 
+function reportConnectionProblem(problem: ConnectionProblem): void {
+  if (connectionProblem === problem) {
+    return
+  }
+  connectionProblem = problem
+  elements.connectionHelp.hidden = false
+
+  if (problem === 'failed') {
+    setStatus('error', 'Could not find a direct route')
+    elements.connectionHelpHeading.textContent = 'Couldn’t connect directly'
+    elements.connectionHelpMessage.textContent = 'The pairing exchange finished, but the browsers could not find a usable local route.'
+    addLog('Connection failed to establish a direct local route.')
+    return
+  }
+
+  setStatus('waiting', 'Connection interrupted')
+  elements.connectionHelpHeading.textContent = 'Connection interrupted'
+  elements.connectionHelpMessage.textContent = 'The direct connection stopped. It may recover briefly; start over if it does not.'
+  addLog('Direct connection was interrupted.')
+}
+
+function clearConnectionHelp(): void {
+  connectionProblem = undefined
+  elements.connectionHelp.hidden = true
+}
+
+function restartPairing(): void {
+  reset()
+  elements.createOffer.focus()
+}
+
 function reset(): void {
   if (elements.scanDialog.open) {
     elements.scanDialog.close()
@@ -701,6 +752,7 @@ function reset(): void {
   clearReceivedClipboard()
   hideQrPanel(elements.offerQrPanel)
   hideQrPanel(elements.answerQrPanel)
+  clearConnectionHelp()
   setStatus('idle', 'Ready to pair')
   elements.log.replaceChildren(createLogItem('Use one device for each step.'))
 }

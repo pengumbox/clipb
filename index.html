@@ -28,6 +28,17 @@
         <span id="status-text">Ready to pair</span>
       </section>
 
+      <section id="connection-help" class="connection-help" aria-live="polite" hidden>
+        <h2 id="connection-help-heading">Couldn’t connect directly</h2>
+        <p id="connection-help-message"></p>
+        <ul>
+          <li>Put both devices on the same normal Wi-Fi, not a guest network.</li>
+          <li>Turn off a VPN temporarily and keep both tabs open.</li>
+          <li>Start over to create a fresh offer and answer.</li>
+        </ul>
+        <button id="retry-connection" type="button">Start over</button>
+      </section>
+
       <section class="steps" aria-label="Pairing steps">
         <article class="step-card">
           <div class="step-heading">

@@ -122,6 +122,37 @@ h2 {
   font-weight: 650;
 }
 
+.connection-help {
+  margin: 0 0 1rem;
+  border: 1px solid #e4b9b9;
+  border-radius: 0.4rem;
+  padding: 1rem 1.15rem;
+  background: #fffafa;
+}
+
+.connection-help h2 {
+  margin-bottom: 0.35rem;
+}
+
+.connection-help p,
+.connection-help li {
+  color: #52606d;
+  line-height: 1.45;
+}
+
+.connection-help p {
+  margin-bottom: 0.55rem;
+}
+
+.connection-help ul {
+  margin: 0 0 0.85rem;
+  padding-left: 1.25rem;
+}
+
+.connection-help li + li {
+  margin-top: 0.25rem;
+}
+
 .status-dot {
   width: 0.65rem;
   height: 0.65rem;

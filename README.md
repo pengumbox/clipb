@@ -14,6 +14,8 @@ Manual copy/paste remains available as a fallback. Both devices must be on the s
 
 Once connected, use **Send clipboard** to send the current text clipboard directly to the paired device. Received text is kept only in the open page until it is cleared or reset. Text is limited to 256 KiB.
 
+If direct pairing fails, make sure both devices are on the same ordinary Wi-Fi (not guest Wi-Fi), temporarily disable VPNs, and start the pairing again.
+
 ## Development
 
 ```sh
