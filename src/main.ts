@@ -1,6 +1,9 @@
 import './style.css'
+import { BrowserQRCodeReader, type IScannerControls } from '@zxing/browser'
+import QRCode from 'qrcode'
 
 type SignalKind = 'offer' | 'answer'
+type ScanTarget = SignalKind
 
 interface SignalPayload {
   type: SignalKind
@@ -13,12 +16,22 @@ const elements = {
   createOffer: requiredElement<HTMLButtonElement>('create-offer'),
   offerOutput: requiredElement<HTMLTextAreaElement>('offer-output'),
   copyOffer: requiredElement<HTMLButtonElement>('copy-offer'),
+  offerQrPanel: requiredElement<HTMLDivElement>('offer-qr-panel'),
+  offerQr: requiredElement<HTMLCanvasElement>('offer-qr'),
   answerInput: requiredElement<HTMLTextAreaElement>('answer-input'),
   applyAnswer: requiredElement<HTMLButtonElement>('apply-answer'),
+  scanAnswer: requiredElement<HTMLButtonElement>('scan-answer'),
   offerInput: requiredElement<HTMLTextAreaElement>('offer-input'),
   createAnswer: requiredElement<HTMLButtonElement>('create-answer'),
+  scanOffer: requiredElement<HTMLButtonElement>('scan-offer'),
   answerOutput: requiredElement<HTMLTextAreaElement>('answer-output'),
   copyAnswer: requiredElement<HTMLButtonElement>('copy-answer'),
+  answerQrPanel: requiredElement<HTMLDivElement>('answer-qr-panel'),
+  answerQr: requiredElement<HTMLCanvasElement>('answer-qr'),
+  scanDialog: requiredElement<HTMLDialogElement>('scan-dialog'),
+  closeScanner: requiredElement<HTMLButtonElement>('close-scanner'),
+  scanHelp: requiredElement<HTMLParagraphElement>('scan-help'),
+  scannerVideo: requiredElement<HTMLVideoElement>('scanner-video'),
   reset: requiredElement<HTMLButtonElement>('reset'),
   log: requiredElement<HTMLOListElement>('log'),
 }
@@ -26,6 +39,9 @@ const elements = {
 let peerConnection: RTCPeerConnection | undefined
 let dataChannel: RTCDataChannel | undefined
 let pairingRole: 'initiator' | 'responder' | undefined
+const qrReader = new BrowserQRCodeReader()
+let scannerControls: IScannerControls | undefined
+let activeScan: ScanTarget | undefined
 
 elements.createOffer.addEventListener('click', () => void createOffer())
 elements.createAnswer.addEventListener('click', () => void createAnswer())
@@ -33,6 +49,10 @@ elements.applyAnswer.addEventListener('click', () => void applyAnswer())
 elements.copyOffer.addEventListener('click', () => void copyText(elements.offerOutput.value, 'Offer copied.'))
 elements.copyAnswer.addEventListener('click', () => void copyText(elements.answerOutput.value, 'Answer copied.'))
 elements.answerInput.addEventListener('input', updateApplyAnswerAvailability)
+elements.scanOffer.addEventListener('click', () => void startScanner('offer'))
+elements.scanAnswer.addEventListener('click', () => void startScanner('answer'))
+elements.closeScanner.addEventListener('click', () => elements.scanDialog.close())
+elements.scanDialog.addEventListener('close', stopScanner)
 elements.reset.addEventListener('click', reset)
 
 function requiredElement<T extends HTMLElement>(id: string): T {
@@ -93,8 +113,9 @@ async function createOffer(): Promise<void> {
     await waitForIceGathering(connection)
     elements.offerOutput.value = serializeDescription(connection.localDescription, 'offer')
     elements.copyOffer.disabled = false
+    await renderQr(elements.offerOutput.value, 'offer')
     setStatus('waiting', 'Offer ready')
-    addLog('Offer is ready. Copy it to the second device.')
+    addLog('Offer is ready. Scan it on the second device, or use the text fallback.')
   } catch (error) {
     handleError('Could not create the offer.', error)
   }
@@ -111,8 +132,9 @@ async function createAnswer(): Promise<void> {
     await waitForIceGathering(connection)
     elements.answerOutput.value = serializeDescription(connection.localDescription, 'answer')
     elements.copyAnswer.disabled = false
+    await renderQr(elements.answerOutput.value, 'answer')
     setStatus('waiting', 'Answer ready')
-    addLog('Answer is ready. Return it to the first device.')
+    addLog('Answer is ready. Return it to the first device, or use the text fallback.')
   } catch (error) {
     handleError('Could not create the answer. Check that the offer is complete.', error)
   }
@@ -200,6 +222,129 @@ function parseDescription(value: string, expectedType: SignalKind): RTCSessionDe
   return payload
 }
 
+async function renderQr(value: string, kind: SignalKind): Promise<void> {
+  const panel = kind === 'offer' ? elements.offerQrPanel : elements.answerQrPanel
+  const canvas = kind === 'offer' ? elements.offerQr : elements.answerQr
+  try {
+    const payload = await encodeQrPayload(value)
+    await QRCode.toCanvas(canvas, payload, {
+      errorCorrectionLevel: 'M',
+      margin: 1,
+      width: 300,
+      color: { dark: '#1f2933', light: '#ffffff' },
+    })
+    panel.hidden = false
+  } catch (error) {
+    panel.hidden = true
+    const detail = error instanceof Error ? error.message : 'The pairing data is too large.'
+    addLog(`QR could not be generated. The text fallback is still available. ${detail}`)
+  }
+}
+
+async function startScanner(target: ScanTarget): Promise<void> {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    handleError('Camera scanning is not available in this browser.', new Error('No camera API.'))
+    return
+  }
+
+  try {
+    stopScanner()
+    activeScan = target
+    elements.scanHelp.textContent = target === 'offer'
+      ? 'Point the camera at the first device’s offer QR code.'
+      : 'Point the camera at the second device’s answer QR code.'
+    if (!elements.scanDialog.open) {
+      elements.scanDialog.showModal()
+    }
+
+    scannerControls = await qrReader.decodeFromConstraints(
+      { audio: false, video: { facingMode: { ideal: 'environment' } } },
+      elements.scannerVideo,
+      (result, _error, controls) => {
+        if (!result || activeScan !== target) {
+          return
+        }
+        scannerControls = controls
+        void acceptScannedPayload(result.getText(), target)
+      },
+    )
+  } catch (error) {
+    if (elements.scanDialog.open) {
+      elements.scanDialog.close()
+    }
+    handleError('Could not start the camera.', error)
+  }
+}
+
+async function acceptScannedPayload(value: string, target: ScanTarget): Promise<void> {
+  try {
+    stopScanner()
+    if (elements.scanDialog.open) {
+      elements.scanDialog.close()
+    }
+    const description = parseDescription(await decodeQrPayload(value), target)
+    const destination = target === 'offer' ? elements.offerInput : elements.answerInput
+    destination.value = JSON.stringify(description)
+    if (target === 'answer') {
+      updateApplyAnswerAvailability()
+    }
+    setStatus('waiting', `${target === 'offer' ? 'Offer' : 'Answer'} scanned`)
+    addLog(`${target === 'offer' ? 'Offer' : 'Answer'} scanned. Continue with the matching button.`)
+  } catch (error) {
+    handleError('That is not a valid clipb pairing code.', error)
+  }
+}
+
+async function encodeQrPayload(value: string): Promise<string> {
+  const raw = new TextEncoder().encode(value)
+  if (typeof CompressionStream === 'undefined') {
+    return `clipb:v1:raw:${toBase64Url(raw)}`
+  }
+  const compressed = await transformBytes(raw, new CompressionStream('deflate-raw'))
+  return `clipb:v1:deflate:${toBase64Url(compressed)}`
+}
+
+async function decodeQrPayload(value: string): Promise<string> {
+  const match = /^clipb:v1:(raw|deflate):([A-Za-z0-9_-]+)$/.exec(value.trim())
+  if (!match) {
+    throw new Error('This is not a clipb QR payload.')
+  }
+  const bytes = fromBase64Url(match[2])
+  if (match[1] === 'raw') {
+    return new TextDecoder().decode(bytes)
+  }
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('This browser cannot read compressed pairing codes.')
+  }
+  return new TextDecoder().decode(await transformBytes(bytes, new DecompressionStream('deflate-raw')))
+}
+
+async function transformBytes(
+  bytes: Uint8Array,
+  stream: CompressionStream | DecompressionStream,
+): Promise<Uint8Array> {
+  const input = new ArrayBuffer(bytes.byteLength)
+  new Uint8Array(input).set(bytes)
+  const transformed = new Blob([input]).stream().pipeThrough(stream)
+  return new Uint8Array(await new Response(transformed).arrayBuffer())
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  let binary = ''
+  const chunkSize = 0x8000
+  for (let index = 0; index < bytes.length; index += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + chunkSize))
+  }
+  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
+}
+
+function fromBase64Url(value: string): Uint8Array {
+  const base64 = value.replaceAll('-', '+').replaceAll('_', '/')
+  const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=')
+  const binary = atob(padded)
+  return Uint8Array.from(binary, (character) => character.charCodeAt(0))
+}
+
 function isSignalPayload(value: unknown): value is SignalPayload {
   if (typeof value !== 'object' || value === null) {
     return false
@@ -231,6 +376,8 @@ function clearExchangeFields(): void {
   elements.copyOffer.disabled = true
   elements.copyAnswer.disabled = true
   elements.applyAnswer.disabled = true
+  hideQrPanel(elements.offerQrPanel)
+  hideQrPanel(elements.answerQrPanel)
 }
 
 function clearResponderOutput(): void {
@@ -246,7 +393,22 @@ function closeConnection(): void {
   pairingRole = undefined
 }
 
+function stopScanner(): void {
+  activeScan = undefined
+  scannerControls?.stop()
+  scannerControls = undefined
+  elements.scannerVideo.srcObject = null
+}
+
+function hideQrPanel(panel: HTMLDivElement): void {
+  panel.hidden = true
+}
+
 function reset(): void {
+  if (elements.scanDialog.open) {
+    elements.scanDialog.close()
+  }
+  stopScanner()
   closeConnection()
   elements.offerOutput.value = ''
   elements.answerInput.value = ''
@@ -255,6 +417,8 @@ function reset(): void {
   elements.copyOffer.disabled = true
   elements.copyAnswer.disabled = true
   elements.applyAnswer.disabled = true
+  hideQrPanel(elements.offerQrPanel)
+  hideQrPanel(elements.answerQrPanel)
   setStatus('idle', 'Ready to pair')
   elements.log.replaceChildren(createLogItem('Use one device for each step.'))
 }

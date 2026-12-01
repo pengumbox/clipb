@@ -15,8 +15,8 @@
         <p class="eyebrow">Local, direct, temporary</p>
         <h1>clipb</h1>
         <p>
-          Pair two devices on the same network. This first step connects them with a manual
-          offer-and-answer exchange.
+          Pair two devices on the same network. Scan an offer, return an answer, then the two
+          browsers connect directly.
         </p>
         <p class="notice">
           No server is involved. Keep both tabs open and use ordinary, non-guest Wi-Fi.
@@ -41,8 +41,15 @@
           <label for="offer-output">Offer to share</label>
           <textarea id="offer-output" rows="6" readonly placeholder="Your offer will appear here."></textarea>
           <button id="copy-offer" class="secondary" type="button" disabled>Copy offer</button>
+          <div id="offer-qr-panel" class="qr-panel" hidden>
+            <canvas id="offer-qr" aria-label="Offer pairing QR code"></canvas>
+            <p>On the other device, choose “Scan offer”.</p>
+          </div>
 
-          <label for="answer-input">Paste the returned answer</label>
+          <div class="field-heading">
+            <label for="answer-input">Scan or paste the returned answer</label>
+            <button id="scan-answer" class="text-button" type="button">Scan answer</button>
+          </div>
           <textarea id="answer-input" rows="6" placeholder="Paste the answer from the second device."></textarea>
           <button id="apply-answer" type="button" disabled>Accept answer</button>
         </article>
@@ -55,13 +62,20 @@
               <p>Paste the offer, then return the generated answer.</p>
             </div>
           </div>
-          <label for="offer-input">Paste the first device’s offer</label>
+          <div class="field-heading">
+            <label for="offer-input">Scan or paste the first device’s offer</label>
+            <button id="scan-offer" class="text-button" type="button">Scan offer</button>
+          </div>
           <textarea id="offer-input" rows="6" placeholder="Paste the offer from the first device."></textarea>
           <button id="create-answer" type="button">Create answer</button>
 
           <label for="answer-output">Answer to return</label>
           <textarea id="answer-output" rows="6" readonly placeholder="Your answer will appear here."></textarea>
           <button id="copy-answer" class="secondary" type="button" disabled>Copy answer</button>
+          <div id="answer-qr-panel" class="qr-panel" hidden>
+            <canvas id="answer-qr" aria-label="Answer pairing QR code"></canvas>
+            <p>Return this to the first device to finish pairing.</p>
+          </div>
         </article>
       </section>
 
@@ -75,6 +89,15 @@
         </ol>
       </section>
     </main>
+
+    <dialog id="scan-dialog" aria-labelledby="scan-heading">
+      <div class="scanner-heading">
+        <h2 id="scan-heading">Scan pairing code</h2>
+        <button id="close-scanner" class="text-button" type="button">Close</button>
+      </div>
+      <p id="scan-help">Point the camera at the pairing QR code.</p>
+      <video id="scanner-video" autoplay muted playsinline></video>
+    </dialog>
 
     <footer>
       <span>AGPL-3.0-or-later · No warranty</span>
