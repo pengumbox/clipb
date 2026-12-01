@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="A small, direct clipboard-sharing tool for devices on the same local network."
+    />
+    <title>clipb — local clipboard sharing</title>
+  </head>
+  <body>
+    <main class="app-shell">
+      <header class="intro">
+        <p class="eyebrow">Local, direct, temporary</p>
+        <h1>clipb</h1>
+        <p>
+          Pair two devices on the same network. This first step connects them with a manual
+          offer-and-answer exchange.
+        </p>
+        <p class="notice">
+          No server is involved. Keep both tabs open and use ordinary, non-guest Wi-Fi.
+        </p>
+      </header>
+
+      <section class="connection-status" aria-live="polite">
+        <span id="status-dot" class="status-dot" aria-hidden="true"></span>
+        <span id="status-text">Ready to pair</span>
+      </section>
+
+      <section class="steps" aria-label="Pairing steps">
+        <article class="step-card">
+          <div class="step-heading">
+            <span class="step-number">1</span>
+            <div>
+              <h2>First device</h2>
+              <p>Create an offer, then give it to the other device.</p>
+            </div>
+          </div>
+          <button id="create-offer" type="button">Create offer</button>
+          <label for="offer-output">Offer to share</label>
+          <textarea id="offer-output" rows="6" readonly placeholder="Your offer will appear here."></textarea>
+          <button id="copy-offer" class="secondary" type="button" disabled>Copy offer</button>
+
+          <label for="answer-input">Paste the returned answer</label>
+          <textarea id="answer-input" rows="6" placeholder="Paste the answer from the second device."></textarea>
+          <button id="apply-answer" type="button" disabled>Accept answer</button>
+        </article>
+
+        <article class="step-card">
+          <div class="step-heading">
+            <span class="step-number">2</span>
+            <div>
+              <h2>Second device</h2>
+              <p>Paste the offer, then return the generated answer.</p>
+            </div>
+          </div>
+          <label for="offer-input">Paste the first device’s offer</label>
+          <textarea id="offer-input" rows="6" placeholder="Paste the offer from the first device."></textarea>
+          <button id="create-answer" type="button">Create answer</button>
+
+          <label for="answer-output">Answer to return</label>
+          <textarea id="answer-output" rows="6" readonly placeholder="Your answer will appear here."></textarea>
+          <button id="copy-answer" class="secondary" type="button" disabled>Copy answer</button>
+        </article>
+      </section>
+
+      <section class="activity" aria-labelledby="activity-heading">
+        <div class="activity-heading">
+          <h2 id="activity-heading">Connection log</h2>
+          <button id="reset" class="text-button" type="button">Start over</button>
+        </div>
+        <ol id="log" aria-live="polite">
+          <li>Use one device for each step.</li>
+        </ol>
+      </section>
+    </main>
+
+    <footer>
+      <span>AGPL-3.0-or-later · No warranty</span>
+    </footer>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
+
